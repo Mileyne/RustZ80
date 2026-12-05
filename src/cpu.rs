@@ -56,6 +56,20 @@ pub(crate) fn parity(v: u8) -> u8 {
     SZXYP[v as usize] & PV
 }
 
+/// Silicon variant. The default, [`Model::Nmos`], is the original Z80 found
+/// in most 8-bit machines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    /// Zilog Z80 / Z0840 NMOS.
+    #[default]
+    Nmos,
+    /// Zilog Z84C00 CMOS: `OUT (C),0` outputs `FFh`, and an interrupt
+    /// accepted right after `LD A,I`/`LD A,R` no longer resets P/V. SCF/CCF
+    /// keep the Zilog `(Q ^ F) | A` X/Y behaviour.
+    Cmos,
+}
+
 /// Z80 processor state.
 ///
 /// All fields are public so that a debugger, a save state or a test harness
@@ -65,6 +79,9 @@ pub(crate) fn parity(v: u8) -> u8 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cpu {
+    /// Silicon variant (NMOS by default).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub model: Model,
     pub a: u8,
     pub f: u8,
     pub b: u8,
@@ -113,6 +130,11 @@ pub struct Cpu {
     nmi_prev: bool,
     /// Value currently held on the address bus.
     pub(crate) addr_bus: u16,
+    /// Executing the instruction supplied by an IM 0 interrupt: the bytes
+    /// after the first come from the device (`Bus::int_data`), PC frozen.
+    /// Only ever true inside `step`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    im0: bool,
 }
 
 impl Default for Cpu {
@@ -122,9 +144,15 @@ impl Default for Cpu {
 }
 
 impl Cpu {
-    /// Creates a CPU in the post-/RESET state.
+    /// Creates an NMOS CPU in the post-/RESET state.
     pub fn new() -> Self {
+        Self::with_model(Model::Nmos)
+    }
+
+    /// Creates a CPU of the given variant in the post-/RESET state.
+    pub fn with_model(model: Model) -> Self {
         Cpu {
+            model,
             a: 0xFF,
             f: 0xFF,
             b: 0xFF,
@@ -155,6 +183,7 @@ impl Cpu {
             nmi_pending: false,
             nmi_prev: false,
             addr_bus: 0,
+            im0: false,
         }
     }
 
@@ -234,7 +263,9 @@ impl Cpu {
     pub(crate) fn fetch_opcode<B: Bus>(&mut self, bus: &mut B) -> u8 {
         let pc = self.pc;
         let op = self.m1_at(bus, pc);
-        self.pc = pc.wrapping_add(1);
+        if !self.im0 {
+            self.pc = pc.wrapping_add(1);
+        }
         op
     }
 
@@ -242,7 +273,11 @@ impl Cpu {
     #[inline]
     fn m1_at<B: Bus>(&mut self, bus: &mut B, addr: u16) -> u8 {
         let waits = bus.wait_states(Cycle::OpcodeFetch, addr);
-        let op = bus.fetch_opcode(addr);
+        let op = if self.im0 {
+            bus.int_data(addr)
+        } else {
+            bus.fetch_opcode(addr)
+        };
         let ir = self.ir();
         bus.refresh(ir);
         self.addr_bus = ir;
@@ -294,10 +329,17 @@ impl Cpu {
         self.cycles += n as u64;
     }
 
-    /// Reads the byte at PC and increments PC.
+    /// Reads the byte at PC and increments PC (in IM 0: the next byte
+    /// supplied by the interrupting device, PC unchanged).
     #[inline]
     pub(crate) fn read_imm<B: Bus>(&mut self, bus: &mut B) -> u8 {
         let pc = self.pc;
+        if self.im0 {
+            let waits = bus.wait_states(Cycle::MemRead, pc);
+            self.addr_bus = pc;
+            self.cycles += 3 + waits as u64;
+            return bus.int_data(pc);
+        }
         self.pc = pc.wrapping_add(1);
         self.read(bus, pc)
     }
@@ -405,8 +447,9 @@ impl Cpu {
     /// Maskable interrupt acceptance.
     fn take_int<B: Bus>(&mut self, bus: &mut B) {
         self.leave_halt();
-        if self.p {
-            // LD A,I / LD A,R interrupted: P/V reflects the cleared IFF2.
+        if self.p && self.model == Model::Nmos {
+            // LD A,I / LD A,R interrupted: P/V reflects the cleared IFF2
+            // (NMOS bug, fixed on CMOS).
             self.f &= !PV;
         }
         let prev_q = self.q;
@@ -428,8 +471,15 @@ impl Cpu {
 
         match self.im {
             // IM 0: the byte on the data bus is executed as an opcode
-            // (almost always an RST). 13 T-states for an RST.
-            0 => self.execute(bus, data, prev_q),
+            // (almost always an RST: 13 T-states). The following bytes of a
+            // multi-byte instruction (CALL nn: 19 T-states) are also supplied
+            // by the device, and PC does not advance: CALL pushes the
+            // address of the interrupted instruction.
+            0 => {
+                self.im0 = true;
+                self.execute(bus, data, prev_q);
+                self.im0 = false;
+            }
             // IM 1: RST 38h. 13 T-states.
             1 => {
                 self.internal(bus, 1);

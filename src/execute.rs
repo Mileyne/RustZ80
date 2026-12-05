@@ -7,7 +7,7 @@
 
 use crate::bus::Bus;
 use crate::cpu::flags::*;
-use crate::cpu::{Cpu, SZXY, SZXYP, parity};
+use crate::cpu::{Cpu, Model, SZXY, SZXYP, parity};
 
 /// Which register plays the role of HL (DD/FD prefixes).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -585,9 +585,13 @@ impl Cpu {
                     }
                 }
                 1 => {
-                    // OUT (C),r / OUT (C),0
+                    // OUT (C),r / OUT (C),0 (FFh on CMOS)
                     let bc = self.bc();
-                    let v = if y == 6 { 0 } else { self.get_r(y, Idx::Hl) };
+                    let v = match (y, self.model) {
+                        (6, Model::Nmos) => 0x00,
+                        (6, Model::Cmos) => 0xFF,
+                        _ => self.get_r(y, Idx::Hl),
+                    };
                     self.output(bus, bc, v);
                     self.wz = bc.wrapping_add(1);
                 }

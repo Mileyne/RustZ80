@@ -34,7 +34,9 @@
 mod alu;
 mod bus;
 mod cpu;
+mod disasm;
 mod execute;
 
 pub use bus::{Bus, Cycle, FlatBus};
-pub use cpu::{Cpu, flags};
+pub use cpu::{Cpu, Model, flags};
+pub use disasm::{Instruction, disassemble};

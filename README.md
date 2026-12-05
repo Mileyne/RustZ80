@@ -24,12 +24,18 @@ detailed status.
   | `read`/`write` | 3        | memory read / write                  |
   | `input`/`output` | 4      | I/O read / write (incl. auto TW)     |
   | `int_ack`      | 4        | interrupt acknowledge (incl. 2 TW)   |
+  | `int_data`     | 2 or 3   | IM 0: further bytes from the device  |
   | `internal`     | n        | internal operation (address held)    |
 
   `wait_states` stretches any cycle (/WAIT), `int_line`/`nmi_line` model the
   interrupt pins, `reti` serves the Z80 peripheral daisy chain. Only `read`
   and `write` are mandatory.
 - **`FlatBus`** — 64 KB of flat RAM, no I/O, for tests and prototyping.
+- **`Model`** — NMOS (default) or CMOS Z84C00 (`Cpu::with_model`).
+- **`disassemble`** — Zilog-syntax disassembler, undocumented opcodes
+  included, decoding exactly like the CPU.
+- **`serde` feature** (optional) — `Cpu` implements `Serialize` /
+  `Deserialize` for save states.
 
 This granularity is what systems with bus contention need (ZX Spectrum ULA,
 MSX M1 wait state, ColecoVision…): the bus knows the exact T-state and the
@@ -71,9 +77,12 @@ cargo test --release
    ```
 
    Without the data the test is skipped cleanly.
-2. **Interrupts** (`tests/interrupts.rs`) — NMI, IM 0/1/2, EI delay, HALT,
-   `LD A,I` P/V bug, RETN/RETI, reset: behaviour the single-step suite does
-   not exercise.
+2. **Interrupts** (`tests/interrupts.rs`) — NMI, IM 0/1/2 (IM 0 `CALL`
+   included), EI delay, HALT, `LD A,I` P/V bug, RETN/RETI, reset: behaviour
+   the single-step suite does not exercise. `tests/cmos.rs` covers the CMOS
+   differences, `tests/disasm.rs` checks the disassembler's length of every
+   opcode form against the CPU, `tests/serde.rs` (`--features serde`) the
+   save-state round trip.
 3. **ZEXDOC / ZEXALL** (`tests/zex.rs`, `#[ignore]`, ~30 s) — put
    `zexdoc.com`/`zexall.com` in `testdata/zex/`, then
    `cargo test --release --test zex -- --ignored --nocapture`.

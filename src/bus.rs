@@ -19,6 +19,7 @@
 //! | [`Bus::input`]              | 4        | I/O read (includes the automatic TW)    |
 //! | [`Bus::output`]             | 4        | I/O write (includes the automatic TW)   |
 //! | [`Bus::int_ack`]            | 4        | INTA M1 T1–T2 + the 2 automatic TW      |
+//! | [`Bus::int_data`]           | 2 or 3   | IM 0: further bytes from the device     |
 //! | [`Bus::internal`]           | `n`      | internal operation, no bus request      |
 //!
 //! A system that needs to know *when* each access happens (contended memory,
@@ -113,6 +114,16 @@ pub trait Bus {
     /// low byte in IM 2, ignored in IM 1). Default: `0xFF` (floating bus,
     /// i.e. `RST 38h`).
     fn int_ack(&mut self, pc: u16) -> u8 {
+        let _ = pc;
+        0xFF
+    }
+
+    /// IM 0 only: the bytes following the first one of the instruction the
+    /// interrupting device supplies (e.g. the address of a `CALL nn`). Called
+    /// in place of [`Bus::fetch_opcode`]/[`Bus::read`] for those cycles, with
+    /// the same timing; `pc` (not incremented) is on the address bus. Default:
+    /// `0xFF` (floating bus).
+    fn int_data(&mut self, pc: u16) -> u8 {
         let _ = pc;
         0xFF
     }

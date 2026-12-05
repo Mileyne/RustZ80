@@ -1,6 +1,6 @@
 //! Interrupt, HALT and reset behaviour (not covered by SingleStepTests).
 
-use rustz80::{Bus, Cpu, flags};
+use rustz80::{Bus, Cpu, Model, flags};
 
 struct IntBus {
     ram: Vec<u8>,
@@ -10,6 +10,8 @@ struct IntBus {
     vector: u8,
     acks: u32,
     retis: u32,
+    /// IM 0: bytes the device supplies after the first one.
+    im0_bytes: Vec<u8>,
 }
 
 impl IntBus {
@@ -23,6 +25,7 @@ impl IntBus {
             vector: 0xFF,
             acks: 0,
             retis: 0,
+            im0_bytes: Vec::new(),
         }
     }
 }
@@ -46,6 +49,9 @@ impl Bus for IntBus {
     }
     fn reti(&mut self) {
         self.retis += 1;
+    }
+    fn int_data(&mut self, _pc: u16) -> u8 {
+        self.im0_bytes.remove(0)
     }
 }
 
@@ -105,6 +111,58 @@ fn im0_executes_rst_from_data_bus_in_13_tstates() {
     assert_eq!(cpu.step(&mut bus), 13);
     assert_eq!(cpu.pc, 0x0010);
     assert_eq!(stacked_pc(&bus, cpu.sp), 0x0200);
+}
+
+#[test]
+fn im0_call_takes_operands_from_the_device_and_pushes_unchanged_pc() {
+    // Memory at PC holds garbage that must NOT be used as the operand.
+    let mut bus = IntBus::new(&[]);
+    bus.ram[0x0300] = 0xAA;
+    bus.ram[0x0301] = 0xBB;
+    bus.vector = 0xCD; // CALL nn
+    bus.im0_bytes = vec![0x34, 0x12];
+    let mut cpu = cpu_at(0x0300);
+    cpu.iff1 = true;
+    cpu.im = 0;
+    bus.int = true;
+    assert_eq!(cpu.step(&mut bus), 19);
+    assert_eq!(cpu.pc, 0x1234);
+    assert_eq!(cpu.wz, 0x1234);
+    assert_eq!(stacked_pc(&bus, cpu.sp), 0x0300, "returns to the interrupted instruction");
+    assert!(bus.im0_bytes.is_empty());
+    assert_eq!(cpu.r, 1, "only the INTA cycle is an M1");
+}
+
+#[test]
+fn im0_jp_nn() {
+    let mut bus = IntBus::new(&[]);
+    bus.vector = 0xC3; // JP nn
+    bus.im0_bytes = vec![0x00, 0x40];
+    let mut cpu = cpu_at(0x0300);
+    cpu.iff1 = true;
+    bus.int = true;
+    assert_eq!(cpu.step(&mut bus), 6 + 3 + 3);
+    assert_eq!(cpu.pc, 0x4000);
+    assert_eq!(cpu.sp, 0x8000, "nothing pushed");
+}
+
+#[test]
+fn im0_prefixed_instruction_fetches_every_byte_from_the_device() {
+    // DD 21 34 12 = LD IX,1234h: INTA (6) + M1 (4) + 2 reads (6).
+    let mut bus = IntBus::new(&[]);
+    bus.vector = 0xDD;
+    bus.im0_bytes = vec![0x21, 0x34, 0x12];
+    let mut cpu = cpu_at(0x0300);
+    cpu.iff1 = true;
+    bus.int = true;
+    assert_eq!(cpu.step(&mut bus), 16);
+    assert_eq!(cpu.ix, 0x1234);
+    assert_eq!(cpu.pc, 0x0300);
+    assert_eq!(cpu.r, 2, "INTA + the second M1");
+    // Back to normal execution afterwards.
+    bus.int = false;
+    assert_eq!(cpu.step(&mut bus), 4);
+    assert_eq!(cpu.pc, 0x0301);
 }
 
 #[test]
@@ -241,6 +299,21 @@ fn ld_a_i_interrupted_reports_cleared_iff2() {
     cpu.step(&mut bus);
     assert_eq!(cpu.pc, 0x38);
     assert_eq!(cpu.f & flags::PV, 0, "NMOS bug: P/V reset");
+}
+
+#[test]
+fn cmos_ld_a_i_interrupted_keeps_pv() {
+    let mut bus = IntBus::new(&[0xED, 0x57, 0x00]);
+    let mut cpu = Cpu::with_model(Model::Cmos);
+    cpu.sp = 0x8000;
+    cpu.iff1 = true;
+    cpu.iff2 = true;
+    cpu.im = 1;
+    cpu.step(&mut bus);
+    bus.int = true;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.pc, 0x38);
+    assert_ne!(cpu.f & flags::PV, 0, "bug fixed on CMOS");
 }
 
 #[test]
