@@ -6,6 +6,11 @@ description = "Émulateur Zilog Z80 cycle-exact en Rust"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+# Optionnelle : sérialisation de l'état CPU (save states). `--features serde`.
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+serde = ["dep:serde"]
 
 # Dépendances uniquement nécessaires aux tests (harness SingleStepTests).
 # Elles ne sont pas embarquées dans la bibliothèque livrée.

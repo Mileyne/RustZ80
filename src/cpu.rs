@@ -59,8 +59,11 @@ pub(crate) fn parity(v: u8) -> u8 {
 /// Z80 processor state.
 ///
 /// All fields are public so that a debugger, a save state or a test harness
-/// can inspect and set them freely.
+/// can inspect and set them freely. With the `serde` feature, `Cpu`
+/// implements `Serialize`/`Deserialize`, private internal state included
+/// (NMI edge detector, address bus), so a restored CPU resumes exactly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cpu {
     pub a: u8,
     pub f: u8,
